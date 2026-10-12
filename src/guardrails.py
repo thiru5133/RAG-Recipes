@@ -1,8 +1,10 @@
 """Two independent gates against hallucination, plus citation verification."""
 from typing import Dict, List, Optional
 
-from config import REFUSAL_THRESHOLD
+from config import GROQ_MODEL, REFUSAL_THRESHOLD
+import dietary_guard
 from generate import REFUSAL, extract_citations, generate
+from spans import span
 
 
 def gate_value(hits: List[Dict]) -> Optional[float]:
@@ -45,11 +47,25 @@ def validate_citations(answer: str, hits: List[Dict]) -> Dict:
     }
 
 
-def answer_question(question: str, hits: List[Dict], threshold: float = REFUSAL_THRESHOLD) -> Dict:
-    """Full guarded path: threshold gate, then prompt gate, then verification."""
+def answer_question(
+    question: str,
+    hits: List[Dict],
+    threshold: float = REFUSAL_THRESHOLD,
+    recorder=None,
+    model: Optional[str] = None,
+) -> Dict:
+    """Full guarded path: threshold gate, then prompt gate, then verification.
+
+    `recorder` (a SpanRecorder) records each step as a timed span; `model`
+    overrides the default model (the router picks it per request).
+    """
     top_score = gate_value(hits)
 
-    if below_threshold(hits, threshold):
+    with span(recorder, "threshold_gate", top_score=top_score) as sp:
+        refuse_early = below_threshold(hits, threshold)
+        sp["refused"] = refuse_early
+
+    if refuse_early:
         return {
             "question": question,
             "answer": REFUSAL,
@@ -62,7 +78,15 @@ def answer_question(question: str, hits: List[Dict], threshold: float = REFUSAL_
             "generation": None,
         }
 
-    result = generate(question, hits)
+    gen_kwargs = {"model": model} if model else {}
+    with span(recorder, "generate", model=model or GROQ_MODEL) as sp:
+        result = generate(question, hits, **gen_kwargs)
+        usage = result.get("usage") or {}
+        sp["input_tokens"] = usage.get("prompt_tokens", 0)
+        sp["output_tokens"] = usage.get("completion_tokens", 0)
+        sp["provider_ms"] = result.get("latency_ms")
+        if result["error"]:
+            sp["status"] = "error"
     if result["error"]:
         return {
             "question": question,
@@ -78,14 +102,32 @@ def answer_question(question: str, hits: List[Dict], threshold: float = REFUSAL_
 
     answer = result["answer"]
     refused = REFUSAL.rstrip(".").lower() in answer.rstrip(".").lower()
-    return {
+    with span(recorder, "citation_check") as sp:
+        citations = None if refused else validate_citations(answer, hits)
+        sp["valid"] = None if citations is None else citations["valid"]
+    out = {
         "question": question,
         "answer": answer,
         "refused": refused,
         "refused_by": "prompt_guard" if refused else None,
         "top_score": top_score,
         "threshold": threshold,
-        "citations": None if refused else validate_citations(answer, hits),
+        "citations": citations,
         "error": None,
         "generation": result,
     }
+
+    # Gate 3: a dairy-free request must not be answered with a dairy swap.
+    if dietary_guard.ENABLED and not refused:
+        with span(recorder, "dietary_guard") as sp:
+            verdict = dietary_guard.check_answer(question, answer)
+            sp["violation"] = verdict["violation"]
+        if verdict["violation"]:
+            out.update(
+                answer=dietary_guard.SAFE_MESSAGE,
+                withheld_answer=answer,
+                refused=True,
+                refused_by="dietary_guard",
+                dietary_guard=verdict,
+            )
+    return out

@@ -12,6 +12,7 @@ ranking (also RRF). Cosine is left unchanged for the refusal gate.
 from typing import Dict, List, Optional
 
 from config import RERANK_CANDIDATES, RRF_K, STRATEGIES, TOP_K
+from spans import span
 from store import get_collection, query
 
 _cache: Dict[str, object] = {}
@@ -98,6 +99,7 @@ def search(
     mode: str = "semantic",
     rerank: bool = False,
     rerank_n: Optional[int] = None,
+    recorder=None,
 ) -> List[Dict]:
     """Retrieve top-k chunks.
 
@@ -109,12 +111,18 @@ def search(
         If true, retrieve a wider pool then rerank (BM25 + coverage + section).
     rerank_n : int, optional
         Pool size when reranking. Defaults to RERANK_CANDIDATES.
+    recorder : SpanRecorder, optional
+        When given, `retrieve` and `rerank` are recorded as timed spans.
     """
     pool_k = max(k, rerank_n or RERANK_CANDIDATES) if rerank else k
-    hits = _first_stage(question, strategy, pool_k, where, mode)
+    with span(recorder, "retrieve", mode=mode, k=pool_k, filtered=bool(where)) as sp:
+        hits = _first_stage(question, strategy, pool_k, where, mode)
+        sp["hits"] = len(hits)
     if rerank:
         from rerank import rerank as rerank_hits
-        hits = rerank_hits(question, hits, k=k)
+        with span(recorder, "rerank", pool=len(hits)) as sp:
+            hits = rerank_hits(question, hits, k=k)
+            sp["hits"] = len(hits)
     return hits
 
 

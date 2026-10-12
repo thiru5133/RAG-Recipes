@@ -12,11 +12,14 @@ from config import GROQ_MODEL, REFUSAL_THRESHOLD, TOP_K
 from generate import PROMPT_VERSION, SYSTEM_PROMPT, sha256
 from guardrails import answer_question
 from retrieve import dietary_filter, search
+from router import route_model
+from spans import SpanRecorder
 
 ROOT = Path(__file__).resolve().parent.parent
 TRACES_FILE = Path(os.environ.get("TRACES_FILE", ROOT / "traces" / "traces.jsonl"))
 
-TRACE_SCHEMA_VERSION = 2
+# v3 adds per-step spans, per-request cost and the routing decision (all additive).
+TRACE_SCHEMA_VERSION = 3
 
 
 def _chunk_record(hit: Dict) -> Dict:
@@ -54,6 +57,8 @@ def build_trace(
     where: Optional[Dict] = None,
     rerank: bool = False,
     question_meta: Optional[Dict] = None,
+    recorder: Optional[SpanRecorder] = None,
+    route: Optional[Dict] = None,
 ) -> Dict:
     gen = result.get("generation") or {}
     citations = result.get("citations") or {}
@@ -95,6 +100,12 @@ def build_trace(
         ),
         "latency_ms": gen.get("latency_ms"),
         "error": result.get("error"),
+        "dietary_guard": result.get("dietary_guard"),
+        "withheld_answer": result.get("withheld_answer"),
+        "route": route,
+        "spans": recorder.spans if recorder else [],
+        "total_ms": recorder.total_ms() if recorder else None,
+        "total_cost_usd": recorder.total_cost_usd() if recorder else None,
     }
 
 
@@ -116,12 +127,15 @@ def answer_and_trace(
     rerank: bool = False,
     question_meta: Optional[Dict] = None,
     path: Path = TRACES_FILE,
+    route: Optional[bool] = None,
 ) -> tuple[Dict, Dict]:
     """Answer one question through the real path and log the trace. Returns
-    (result, trace)."""
+    (result, trace). `route` forces model routing on/off (default: ROUTING env)."""
+    recorder = SpanRecorder()
     where = dietary_filter(tag) if tag else None
-    hits = search(question, strategy=strategy, k=k, where=where, mode=mode, rerank=rerank)
-    result = answer_question(question, hits, threshold=threshold)
+    decision = route_model(question, where=where, enabled=route)
+    hits = search(question, strategy=strategy, k=k, where=where, mode=mode, rerank=rerank, recorder=recorder)
+    result = answer_question(question, hits, threshold=threshold, recorder=recorder, model=decision["model"])
     trace = build_trace(
         question,
         hits,
@@ -133,6 +147,8 @@ def answer_and_trace(
         where=where,
         rerank=rerank,
         question_meta=question_meta,
+        recorder=recorder,
+        route=decision,
     )
     append_trace(trace, path=path)
     return result, trace

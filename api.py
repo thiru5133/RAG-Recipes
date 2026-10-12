@@ -4,6 +4,8 @@
     open http://127.0.0.1:8000/docs
 
     /rag/ask        weeks 1-5   retrieval + guarded answer over the recipe corpus
+                    (week 11: returns trace_id, per-step spans and cost; every call is logged)
+    /traces         week 11     search the trace log; /traces/{id} opens one trace with its spans
     /agent/ask      weeks 7-8   three-tool agent, optional week-8 guards / injection test
     /mcp/ask        week 9      MCP host agent (recipes + ingredient_db, or via the gateway)
     /squad/ask      week 10     planner + substitution worker + allergen worker + synthesis
@@ -27,7 +29,7 @@ from dotenv import load_dotenv  # noqa: E402
 
 load_dotenv(ROOT / ".env")
 
-from fastapi import FastAPI, HTTPException  # noqa: E402
+from fastapi import FastAPI, HTTPException, Query  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
 from agent.mcp_agent import McpHost, discover, run_mcp_agent  # noqa: E402
@@ -72,27 +74,68 @@ class RagRequest(BaseModel):
     k: int = Field(4, ge=1, le=20)
     rerank: bool = False
     dietary_tag: Optional[str] = Field(None, description="e.g. vegan, gluten-free")
+    routing: Optional[bool] = Field(None, description="week 11: force model routing on/off (default: ROUTING env, on)")
 
 
 @app.post("/rag/ask")
 def rag_ask(req: RagRequest) -> Dict[str, Any]:
     _need_groq()
-    from guardrails import answer_question
-    from retrieve import dietary_filter, search
+    from tracing import answer_and_trace
 
-    where = dietary_filter(req.dietary_tag) if req.dietary_tag else None
     try:
-        hits = search(req.question, strategy=req.strategy, k=req.k, where=where, mode=req.mode, rerank=req.rerank)
+        result, trace = answer_and_trace(
+            req.question, strategy=req.strategy, mode=req.mode, k=req.k, rerank=req.rerank,
+            tag=req.dietary_tag, route=req.routing, question_meta={"source": "api"},
+        )
     except Exception as exc:  # most likely: index not built yet
         raise HTTPException(
             500,
             f"retrieval failed ({type(exc).__name__}: {exc}). Build the index first: python scripts/ingest.py",
         ) from exc
-    result = answer_question(req.question, hits)
     result["hits"] = [
-        {"id": h.get("id"), "score": h.get("score"), "metadata": h.get("metadata")} for h in hits
+        {"id": c["chunk_id"], "score": c["score"], "metadata": {"recipe_id": c["recipe_id"], "section": c["section"]}}
+        for c in trace["retrieved_chunks"]
     ]
+    # Week 11: quote this id and the request can always be found and replayed.
+    result["trace_id"] = trace["trace_id"]
+    result["model"] = trace["model"]
+    result["route"] = trace["route"]
+    result["spans"] = trace["spans"]
+    result["total_ms"] = trace["total_ms"]
+    result["total_cost_usd"] = trace["total_cost_usd"]
     return result
+
+
+# ---------------------------------------------------------------------- week 11
+
+@app.get("/traces")
+def traces_search(
+    q: Optional[str] = None, a: Optional[str] = None, since: Optional[str] = None, until: Optional[str] = None,
+    recipe: Optional[str] = None, refused: Optional[bool] = None, guarded: Optional[bool] = None,
+    min_cost: Optional[float] = None, min_ms: Optional[float] = None, model: Optional[str] = None,
+    errors: bool = False, limit: int = Query(50, ge=1, le=500),
+) -> Dict[str, Any]:
+    """Find past answers. Every filter is ANDed; text filters are case-insensitive substrings."""
+    from trace_store import load_traces, search_traces, summary_row
+    from tracing import TRACES_FILE
+
+    rows = search_traces(
+        load_traces(TRACES_FILE), q=q, a=a, since=since, until=until, recipe=recipe, refused=refused,
+        guarded=guarded, min_cost=min_cost, min_ms=min_ms, model=model, errors=errors,
+    )
+    return {"count": len(rows), "traces": [summary_row(t) for t in rows[-limit:]]}
+
+
+@app.get("/traces/{trace_id}")
+def trace_open(trace_id: str) -> Dict[str, Any]:
+    """One full trace (an 8-character prefix is enough), with its span table."""
+    from trace_store import get_trace, load_traces, span_table
+    from tracing import TRACES_FILE
+
+    t = get_trace(load_traces(TRACES_FILE), trace_id)
+    if t is None:
+        raise HTTPException(404, f"no unique trace matches {trace_id!r}")
+    return {"trace": t, "span_table": span_table(t)}
 
 
 # --------------------------------------------------------------------- weeks 7-8

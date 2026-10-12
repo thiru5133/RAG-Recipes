@@ -13,6 +13,9 @@ from config import COLLECTION_BASIC, COLLECTION_STRUCTURED, RECIPE_DIR, REFUSAL_
 from guardrails import answer_question  # noqa: E402
 from loader import load_corpus_from_sources, load_recipe  # noqa: E402
 from retrieve import dietary_filter, search  # noqa: E402
+from router import route_model  # noqa: E402
+from spans import SpanRecorder  # noqa: E402
+from trace_store import span_table  # noqa: E402
 from store import get_collection, reset_collection, upsert_chunks  # noqa: E402
 from tracing import append_trace, build_trace  # noqa: E402
 
@@ -90,8 +93,9 @@ question = st.text_input(
 
 if question:
     where = None if tag == "(none)" else dietary_filter(tag)
+    recorder = SpanRecorder()
     try:
-        hits = search(question, strategy=strategy, k=k, where=where, mode=mode, rerank=rerank)
+        hits = search(question, strategy=strategy, k=k, where=where, mode=mode, rerank=rerank, recorder=recorder)
     except Exception:
         hits = []
         st.info("No indexed documents found yet. Please upload files (PDF, DOCX, MD, TXT) in the sidebar to start!")
@@ -133,8 +137,9 @@ if question:
 
         if st.button("Generate grounded answer", type="primary"):
             with st.spinner("Asking the model…"):
-                result = answer_question(question, hits, threshold=threshold)
-            append_trace(
+                decision = route_model(question, where=where)
+                result = answer_question(question, hits, threshold=threshold, recorder=recorder, model=decision["model"])
+            trace = append_trace(
                 build_trace(
                     question,
                     hits,
@@ -146,8 +151,16 @@ if question:
                     where=where,
                     rerank=rerank,
                     question_meta={"source": "ui"},
+                    recorder=recorder,
+                    route=decision,
                 )
             )
+            st.caption(
+                f"trace_id `{trace['trace_id']}` · model {trace['model']} ({decision['tier']}: {decision['reason']}) · "
+                f"{trace['total_ms']:.0f} ms · ${trace['total_cost_usd']:.6f}"
+            )
+            with st.expander("Spans: time and cost per step"):
+                st.dataframe(span_table(trace), use_container_width=True, hide_index=True)
 
             if result["error"]:
                 st.error(result["error"])
