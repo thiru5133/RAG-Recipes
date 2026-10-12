@@ -50,3 +50,6 @@ WEEK8-TALK.md
 
 # Week 9 runtime logs (third-party server query log, agent traces)
 logs/
+
+# Week 11 drill haystack (rebuilt by scripts/week11_plant_drill.py; the .planted_id file would spoil the drill)
+eval/week11/drill/

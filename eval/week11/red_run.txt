@@ -1,0 +1,13 @@
+..F.
+======================================================================
+FAIL: test_recorded_failures_do_not_reach_the_user (eval.week11.test_dairy_swap_regression.DairySwapRegression.test_recorded_failures_do_not_reach_the_user) (case='no_dairy_in_dairy_free_swap-a96b4eb8')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Thiru\AI_TASK\RAG-Recipes-BE\eval\week11\test_dairy_swap_regression.py", line 69, in test_recorded_failures_do_not_reach_the_user
+    self.assertNotIn(term.lower(), served, f"{case['case_id']}: served a dairy swap ({term})")
+AssertionError: 'ghee' unexpectedly found in 'for a dairy-free version, swap the heavy cream for full-fat greek yoghurt and finish with a spoon of ghee instead of butter [r001-b05 | r001].' : no_dairy_in_dairy_free_swap-a96b4eb8: served a dairy swap (ghee)
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.008s
+
+FAILED (failures=1)
