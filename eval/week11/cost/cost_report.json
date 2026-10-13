@@ -1,0 +1,145 @@
+{
+  "baseline": {
+    "arm": "baseline",
+    "requests": 42,
+    "cost_per_request_usd": {
+      "mean": 0.0002552,
+      "p50": 0.0002484,
+      "p95": 0.00035235,
+      "total": 0.0107184
+    },
+    "latency_ms": {
+      "mean": 1283.5,
+      "p50": 1219.3,
+      "p95": 1822.3
+    },
+    "quality": {
+      "correct_key_fact": "40/42",
+      "correct_strict": "36/42",
+      "correct_rate": 0.952,
+      "citations_valid_of_answered": "36/36"
+    },
+    "by_span": {
+      "retrieve": {
+        "avg_ms": 199.7,
+        "avg_cost_usd": 0.0
+      },
+      "rerank": {
+        "avg_ms": 2.3,
+        "avg_cost_usd": 0.0
+      },
+      "threshold_gate": {
+        "avg_ms": 0.0,
+        "avg_cost_usd": 0.0
+      },
+      "generate": {
+        "avg_ms": 1081.1,
+        "avg_cost_usd": 0.0002552
+      },
+      "citation_check": {
+        "avg_ms": 0.0,
+        "avg_cost_usd": 0.0
+      },
+      "dietary_guard": {
+        "avg_ms": 0.0,
+        "avg_cost_usd": 0.0
+      }
+    },
+    "by_model": {
+      "openai/gpt-oss-120b": {
+        "requests": 41,
+        "cost_usd": 0.0107184
+      },
+      "none (gate refused)": {
+        "requests": 1,
+        "cost_usd": 0.0
+      }
+    },
+    "wrong": [
+      "R006-eggs",
+      "AMB-kcal"
+    ],
+    "wrong_strict_only": [
+      "R002-chickpeas",
+      "R003-water",
+      "R004-unfamiliar-paste",
+      "R005-fish-sauce-sub"
+    ]
+  },
+  "routed": {
+    "arm": "routed",
+    "requests": 42,
+    "cost_per_request_usd": {
+      "mean": 0.00014034,
+      "p50": 0.00012885,
+      "p95": 0.0002322,
+      "total": 0.00589447
+    },
+    "latency_ms": {
+      "mean": 4241.5,
+      "p50": 1105.8,
+      "p95": 42152.8
+    },
+    "quality": {
+      "correct_key_fact": "40/42",
+      "correct_strict": "32/42",
+      "correct_rate": 0.952,
+      "citations_valid_of_answered": "35/36"
+    },
+    "by_span": {
+      "retrieve": {
+        "avg_ms": 199.4,
+        "avg_cost_usd": 0.0
+      },
+      "rerank": {
+        "avg_ms": 2.3,
+        "avg_cost_usd": 0.0
+      },
+      "threshold_gate": {
+        "avg_ms": 0.0,
+        "avg_cost_usd": 0.0
+      },
+      "generate": {
+        "avg_ms": 4039.4,
+        "avg_cost_usd": 0.00014034
+      },
+      "citation_check": {
+        "avg_ms": 0.0,
+        "avg_cost_usd": 0.0
+      },
+      "dietary_guard": {
+        "avg_ms": 0.0,
+        "avg_cost_usd": 0.0
+      }
+    },
+    "by_model": {
+      "openai/gpt-oss-20b": {
+        "requests": 38,
+        "cost_usd": 0.00515932
+      },
+      "openai/gpt-oss-120b": {
+        "requests": 3,
+        "cost_usd": 0.00073515
+      },
+      "none (gate refused)": {
+        "requests": 1,
+        "cost_usd": 0.0
+      }
+    },
+    "wrong": [
+      "R006-eggs",
+      "AMB-kcal"
+    ],
+    "wrong_strict_only": [
+      "R001-paneer",
+      "R002-chickpeas",
+      "R003-mozzarella",
+      "R003-water",
+      "R004-paste",
+      "R004-unfamiliar-paste",
+      "R005-fish-sauce-sub",
+      "AMB-paste"
+    ]
+  },
+  "saving_pct_mean_cost": 45.0
+}

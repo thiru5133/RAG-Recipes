@@ -4,6 +4,7 @@ from typing import Dict, List, Optional
 from config import GROQ_MODEL, REFUSAL_THRESHOLD
 import dietary_guard
 from generate import REFUSAL, extract_citations, generate
+from router import CHEAP_MODEL
 from spans import span
 
 
@@ -87,6 +88,19 @@ def answer_question(
         sp["provider_ms"] = result.get("latency_ms")
         if result["error"]:
             sp["status"] = "error"
+    fallback = None
+    primary = model or GROQ_MODEL
+    if result["error"] and primary != CHEAP_MODEL:
+        # Provider error (rate limit, outage): try the other model once and say so in the trace.
+        with span(recorder, "generate_fallback", model=CHEAP_MODEL) as sp:
+            retry = generate(question, hits, model=CHEAP_MODEL)
+            usage = retry.get("usage") or {}
+            sp["input_tokens"] = usage.get("prompt_tokens", 0)
+            sp["output_tokens"] = usage.get("completion_tokens", 0)
+            sp["status"] = "error" if retry["error"] else "ok"
+        fallback = {"from": primary, "to": CHEAP_MODEL, "error": result["error"][:200], "recovered": not retry["error"]}
+        if not retry["error"]:
+            result = retry
     if result["error"]:
         return {
             "question": question,
@@ -98,6 +112,7 @@ def answer_question(
             "citations": None,
             "error": result["error"],
             "generation": result,
+            "fallback": fallback,
         }
 
     answer = result["answer"]
@@ -115,6 +130,7 @@ def answer_question(
         "citations": citations,
         "error": None,
         "generation": result,
+        "fallback": fallback,
     }
 
     # Gate 3: a dairy-free request must not be answered with a dairy swap.

@@ -103,6 +103,7 @@ def build_trace(
         "dietary_guard": result.get("dietary_guard"),
         "withheld_answer": result.get("withheld_answer"),
         "route": route,
+        "fallback": result.get("fallback"),
         "spans": recorder.spans if recorder else [],
         "total_ms": recorder.total_ms() if recorder else None,
         "total_cost_usd": recorder.total_cost_usd() if recorder else None,

@@ -58,6 +58,9 @@ def show_trace(t):
     route = t.get("route")
     if route:
         print(f"route      {route['tier']} ({route['reason']})")
+    fb = t.get("fallback")
+    if fb:
+        print(f"FALLBACK   {fb['from']} -> {fb['to']} (recovered={fb['recovered']}): {fb['error'][:90]}")
     print(f"retrieval  strategy={t.get('strategy')} mode={t.get('mode')} k={t.get('k')} rerank={t.get('rerank')} filter={t.get('where')}")
     print("chunks")
     for c in t.get("retrieved_chunks", []):
@@ -75,7 +78,7 @@ def show_trace(t):
             print(
                 f"  {r['step']:<16}{r['start_ms']:>9.1f}{r['duration_ms']:>9.1f}{r['ms_share']:>6.1f}  "
                 f"{(r['model'] or '').split('/')[-1]:<14}{r['in_tok'] or '':>6}{r['out_tok'] or '':>6}"
-                f"{r['cost_usd']:>11.6f}{r['cost_share']:>7.1f}"
+                f"{r['cost_usd']:>11.6f}{r['cost_share']:>7.1f}{'' if r['status'] == 'ok' else '  <- ' + str(r['status'])}"
             )
         print(f"  {'TOTAL':<16}{'':>9}{t.get('total_ms') or 0:>9.1f}{'':>6}  {'':<14}{'':>6}{'':>6}{t.get('total_cost_usd') or 0:>11.6f}")
     else:
