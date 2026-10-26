@@ -82,6 +82,7 @@ def build_trace(
         "retrieved_chunks": [_chunk_record(h) for h in hits],
         "raw_output": result.get("answer"),
         "finish_reason": gen.get("finish_reason"),
+        "truncation_retry": gen.get("truncation_retry", False),
         "usage": gen.get("usage"),
         "refused": result.get("refused"),
         "refused_by": result.get("refused_by"),

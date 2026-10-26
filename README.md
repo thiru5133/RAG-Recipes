@@ -1,58 +1,63 @@
-# Recipe RAG — chunking strategy comparison
+# Recipe RAG — an answer desk for six recipe cards
 
-A small RAG application over 6 recipe cards, built to **measure** retrieval
-quality rather than just demonstrate it: two chunking strategies indexed over the
-identical corpus, scored with Hit-in-Top-5 on a known-answer golden set, plus
-metadata filtering, grounded answers with verified citations, and refusals.
+Ask a cooking question; get a **short answer that cites the recipe card it came from**, or an honest
+"I cannot answer that from the provided recipe cards". Built to be *measured*: every answer leaves a trace
+(per-step time and cost), a full eval suite checks the whole app, and the known weak spots are written down.
 
-- **Vector DB:** ChromaDB (persistent, cosine space)
-- **Embeddings:** ChromaDB default `all-MiniLM-L6-v2` (ONNX, runs locally, free)
-- **LLM:** Groq `llama-3.3-70b-versatile` (free tier) — used only for answer generation
-- **UI:** Streamlit
+- **Vector DB:** ChromaDB (local, persistent) · **Embeddings:** all-MiniLM-L6-v2 (local ONNX, free)
+- **LLM:** Groq `openai/gpt-oss-120b` for risky questions, `gpt-oss-20b` for single-fact lookups (free tier)
+- **Interfaces:** CLI, HTTP API (FastAPI), Streamlit UI — all behind one entry point, `main.py`
 
-Only the 6 cards in `data/recipes/` are ever indexed. Both collections are
-dropped and rebuilt on every ingest, so the corpus is never extended.
-
-## Run it
-
-Everything runs in Docker; nothing is installed on the host.
+## Quick start (about 5 minutes, Python 3.11+)
 
 ```bash
-cp .env.example .env    # then put your free Groq key in it
+python -m venv .venv
+.venv\Scripts\activate                 # Windows.  macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env                    # Windows: copy .env.example .env   then paste a free Groq key
+                                        # (https://console.groq.com/keys) after GROQ_API_KEY=
+python main.py setup                    # builds the index from data/recipes, then runs the doctor
+python main.py ask "How much heavy cream does the paneer butter masala need?"
 ```
 
-Full pipeline — ingest, evaluate, sweep, filter demo, answers, refusals, and
-write `results.md`:
+Expected: a one-sentence answer with a citation like `[R001-B01 | R001]`, then the trace id, the model that was
+chosen, and a per-step table (retrieve, rerank, generate, ...) with milliseconds and dollars. The first run
+downloads the embedding model (~80 MB) once. If anything is off, `python main.py doctor` says what and how to fix it.
 
-```bash
-docker compose run --rm rag
-```
+## Everything you can run
 
-Interactive UI on http://localhost:8501:
+| Command | What it does | Needs key? |
+| --- | --- | --- |
+| `python main.py doctor` | checks recipe cards, key, and that the index holds exactly the cards on disk | no |
+| `python main.py setup` | drops and rebuilds the index from `data/recipes/` | no |
+| `python main.py ask "..."` | one question; `--agent` uses the tool-using agent instead of RAG | yes |
+| `python main.py serve` | HTTP API, docs at http://127.0.0.1:8000/docs | yes (to answer) |
+| `python main.py ui` | Streamlit UI at http://localhost:8501 | yes (to answer) |
+| `python main.py test` | all unit tests (offline) | no |
+| `python main.py eval --offline` | tests + index integrity + retrieval Hit@5 (offline) | no |
+| `python main.py eval --tag mine` | the **full eval**: the above plus 53 live questions, written to `eval/capstone/mine/report.md` (about 11 min: paced at 5 requests/min because the free tier allows 8,000 tokens/min per model) | yes |
+| `python main.py demo` | the four-part demo (`--offline` needs no key) | yes / no |
 
-```bash
-docker compose up ui
-```
+## If something goes wrong
 
-Individual steps:
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `doctor` says the index has recipes "not on disk" | the Streamlit upload or `ingest.py --append` added a document that is not in `data/recipes/` | `python main.py setup` |
+| `retrieval failed ... Build the index first` | no index yet | `python main.py setup` |
+| `GROQ_API_KEY is not set` | `.env` missing or key blank | `.env` must contain `GROQ_API_KEY=...` |
+| answers are slow or `429` appears in a trace | free tier: 8,000 tokens/min per model, about 6 requests/min; 200k tokens/day on the 120b model | wait, or lower `--rpm` in the eval; a failed strong-model call falls back to the cheap model and the trace says so |
+| a dairy-free question comes back with a "can't confirm" message | the dairy guard withheld an answer that recommended dairy (the original is kept in the trace) | working as designed; see `docs/KNOWN_WEAK_SPOTS.md` |
 
-```bash
-docker compose run --rm rag python scripts/ingest.py
-```
+## What to read next
 
-```bash
-docker compose run --rm rag python scripts/run_eval.py
-```
+- `eval/capstone/after/report.md` — the latest full-eval report (what passed, everything that went wrong)
+- `docs/KNOWN_WEAK_SPOTS.md` — where this app is weak, with the evidence for each
+- `docs/DEFENDING_THE_NUMBERS.md` — cost, accuracy and "what happens when it is wrong", with the sources
+- `WEEK12_IMPLEMENTATION_AND_LEARNING_GUIDE.md` — how the capstone was built and what each piece teaches
+- `WEEK11.md` — tracing, the cost experiment, the dairy-free failure turned into a test
 
-```bash
-docker compose run --rm rag python scripts/demo_filter.py
-```
-
-Ad-hoc search:
-
-```bash
-docker compose run --rm rag python scripts/search.py "how much cream in the paneer curry?"
-```
+Docker (`docker compose run --rm rag`) still runs the original Weeks 1–5 pipeline and writes `results.md`; the commands
+above were verified with the local virtual-environment path.
 
 ## Layout
 

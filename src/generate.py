@@ -33,6 +33,9 @@ PROMPT_REGISTRY = {PROMPT_VERSION: SYSTEM_PROMPT}
 
 TEMPERATURE = 0
 MAX_TOKENS = 400
+# gpt-oss spends part of max_tokens on hidden reasoning. If that eats the whole budget the answer is
+# cut off or empty, so one retry gets a bigger budget (found by the capstone eval: AMB-paste, AMB-kcal).
+RETRY_MAX_TOKENS = 1200
 
 
 def sha256(text: str) -> str:
@@ -203,12 +206,15 @@ def complete(
         usage = getattr(resp, "usage", None)
         msg = resp.choices[0].message
         content = (msg.content or "").strip()
+        reasoning_only = not content
         if not content:
             # gpt-oss on Groq often spends the token budget on `reasoning`
             # and leaves `content` empty. Fall back so a verdict still lands.
+            # `reasoning_only` lets grounded-answer callers refuse to show it as an answer.
             content = (getattr(msg, "reasoning", None) or "").strip()
         return {
             "answer": content,
+            "reasoning_only": reasoning_only,
             "finish_reason": resp.choices[0].finish_reason,
             "usage": None
             if usage is None
@@ -229,22 +235,49 @@ def complete(
         }
 
 
+def _needs_bigger_budget(result: Dict) -> bool:
+    return not result["error"] and (result["finish_reason"] == "length" or result.get("reasoning_only"))
+
+
+def _add_usage(a: Optional[Dict], b: Optional[Dict]) -> Optional[Dict]:
+    if not a or not b:
+        return a or b
+    return {k: (a.get(k) or 0) + (b.get(k) or 0) for k in ("prompt_tokens", "completion_tokens")}
+
+
 def generate(question: str, hits: List[Dict], model: str = GROQ_MODEL) -> Dict:
-    """Return the answer plus everything a replay needs to reproduce the call."""
+    """Return the answer plus everything a replay needs to reproduce the call.
+
+    A grounded answer is never the model's reasoning: if the first call ran out of tokens
+    (cut off, or nothing but reasoning), retry once with RETRY_MAX_TOKENS and sum the usage so
+    cost stays honest. If it is still reasoning-only, that is an error, not an answer.
+    """
     context_ids = [h["chunk_id"] for h in hits]
     user_prompt = build_user_prompt(question, hits)
     result = complete(SYSTEM_PROMPT, user_prompt, model=model)
+    max_tokens = MAX_TOKENS
+    retried = False
+    if _needs_bigger_budget(result):
+        retried = True
+        retry = complete(SYSTEM_PROMPT, user_prompt, model=model, max_tokens=RETRY_MAX_TOKENS)
+        retry["usage"] = _add_usage(result["usage"], retry["usage"])
+        retry["latency_ms"] = (result["latency_ms"] or 0) + (retry["latency_ms"] or 0)
+        result, max_tokens = retry, RETRY_MAX_TOKENS
+    error = result["error"]
+    if not error and result.get("reasoning_only"):
+        error = "model spent its whole token budget on reasoning and produced no answer"
     return {
-        "answer": result["answer"],
+        "answer": None if error else result["answer"],
         "model": model,
         "context_ids": context_ids,
-        "error": result["error"],
+        "error": error,
         "prompt_version": PROMPT_VERSION,
         "system_prompt_sha256": sha256(SYSTEM_PROMPT),
         "user_prompt": user_prompt,
         "user_prompt_sha256": sha256(user_prompt),
-        "model_params": {"temperature": TEMPERATURE, "max_tokens": MAX_TOKENS},
+        "model_params": {"temperature": TEMPERATURE, "max_tokens": max_tokens},
         "finish_reason": result["finish_reason"],
+        "truncation_retry": retried,
         "usage": result["usage"],
         "latency_ms": result["latency_ms"],
     }
