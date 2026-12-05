@@ -31,7 +31,7 @@ downloads the embedding model (~80 MB) once. If anything is off, `python main.py
 | `python main.py doctor` | checks recipe cards, key, and that the index holds exactly the cards on disk | no |
 | `python main.py setup` | drops and rebuilds the index from `data/recipes/` | no |
 | `python main.py ask "..."` | one question; `--agent` uses the tool-using agent instead of RAG | yes |
-| `python main.py serve` | HTTP API, docs at http://127.0.0.1:8000/docs | yes (to answer) |
+| `python main.py serve` | HTTP API + built React Web UI at http://127.0.0.1:8000/ and Swagger docs at `/docs` | yes (to answer) |
 | `python main.py ui` | Streamlit UI at http://localhost:8501 | yes (to answer) |
 | `python main.py test` | all unit tests (offline) | no |
 | `python main.py eval --offline` | tests + index integrity + retrieval Hit@5 (offline) | no |
@@ -53,11 +53,11 @@ downloads the embedding model (~80 MB) once. If anything is off, `python main.py
 - `eval/capstone/after/report.md` — the latest full-eval report (what passed, everything that went wrong)
 - `docs/KNOWN_WEAK_SPOTS.md` — where this app is weak, with the evidence for each
 - `docs/DEFENDING_THE_NUMBERS.md` — cost, accuracy and "what happens when it is wrong", with the sources
+- `docs/WEEK12_DEMO_SCRIPT.md` — step-by-step live demo & Q&A script for the Week 12 mentor / AI Summit review
 - `WEEK12_IMPLEMENTATION_AND_LEARNING_GUIDE.md` — how the capstone was built and what each piece teaches
 - `WEEK11.md` — tracing, the cost experiment, the dairy-free failure turned into a test
 
-Docker (`docker compose run --rm rag`) still runs the original Weeks 1–5 pipeline and writes `results.md`; the commands
-above were verified with the local virtual-environment path.
+Docker: `docker compose up serve` starts `main.py serve` on port 8000, `docker compose run --rm eval` runs `main.py eval --offline`, and `docker compose run --rm rag` runs the Weeks 1–5 `results.md` pipeline. The local virtual-environment path above is the primary quick-start path.
 
 ## Layout
 

@@ -19,4 +19,6 @@ RUN python -c "from chromadb.utils import embedding_functions as ef; \
 
 COPY . .
 
-CMD ["python", "scripts/run_all.py"]
+EXPOSE 8000
+
+CMD ["python", "main.py", "serve", "--host", "0.0.0.0", "--port", "8000"]

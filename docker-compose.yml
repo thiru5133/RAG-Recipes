@@ -1,5 +1,27 @@
 services:
-  # One-shot: ingest both strategies, run the full evaluation, write results.md.
+  # Capstone HTTP API + Swagger UI at http://localhost:8000/docs
+  serve:
+    build: .
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+    volumes:
+      - .:/app
+      - chroma:/app/.chroma
+    command: python main.py serve --host 0.0.0.0 --port 8000
+
+  # Offline capstone check (unit tests + index integrity + Hit@5 retrieval)
+  eval:
+    build: .
+    env_file:
+      - .env
+    volumes:
+      - .:/app
+      - chroma:/app/.chroma
+    command: python main.py eval --offline
+
+  # One-shot Weeks 1-5 benchmark report (results.md).
   rag:
     build: .
     env_file:
@@ -10,7 +32,7 @@ services:
       - chroma:/app/.chroma
     command: python scripts/run_all.py
 
-  # Interactive UI at http://localhost:8501
+  # Interactive Streamlit UI at http://localhost:8501
   ui:
     build: .
     env_file:

@@ -19,7 +19,7 @@ import os
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))
@@ -29,7 +29,8 @@ from dotenv import load_dotenv  # noqa: E402
 
 load_dotenv(ROOT / ".env")
 
-from fastapi import FastAPI, HTTPException, Query  # noqa: E402
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile  # noqa: E402
+from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
 from agent.mcp_agent import McpHost, discover, run_mcp_agent  # noqa: E402
@@ -43,6 +44,14 @@ MCP_CONFIGS = {
 _gateway_lock = threading.Lock()
 
 app = FastAPI(title="Recipe RAG + agents")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 def _need_groq() -> None:
@@ -246,3 +255,333 @@ def squad_ask(req: SquadRequest) -> Dict[str, Any]:
         return run_orchestrator(task, race.FORMAT_SPEC, host, inject_500_on_allergen=req.inject_500_on_allergen)
     finally:
         host.close()
+
+
+# ------------------------------------------------------------------ End-to-End API (Week 12 Capstone)
+
+class ApiV1AskRequest(BaseModel):
+    question: str = Field(..., min_length=1, examples=["How much heavy cream does the paneer butter masala need?"])
+    strategy: Literal["basic", "structured"] = "structured"
+    mode: Literal["semantic", "bm25", "hybrid"] = "hybrid"
+    k: int = Field(5, ge=1, le=20)
+    rerank: bool = True
+    dietary_tag: Optional[str] = None
+    generate_answer: bool = True
+    routing: Optional[bool] = None
+
+
+@app.post("/api/v1/ask")
+def api_v1_ask(req: ApiV1AskRequest) -> Dict[str, Any]:
+    from retrieve import dietary_filter, search
+    from spans import SpanRecorder
+    from tracing import answer_and_trace
+
+    if not req.generate_answer:
+        recorder = SpanRecorder()
+        where = dietary_filter(req.dietary_tag) if req.dietary_tag else None
+        try:
+            hits = search(
+                req.question,
+                strategy=req.strategy,
+                k=req.k,
+                where=where,
+                mode=req.mode,
+                rerank=req.rerank,
+                recorder=recorder,
+            )
+        except Exception as exc:
+            raise HTTPException(500, f"Retrieval failed: {exc}") from exc
+
+        retrieved = []
+        for h in hits:
+            meta = h.get("metadata") or {}
+            retrieved.append({
+                "rank": h.get("rank", 1),
+                "initial_rank": h.get("retrieve_rank", h.get("rank", 1)),
+                "score": float(h.get("score", 0.0)),
+                "text": h.get("text", ""),
+                "chunk_id": h.get("chunk_id", ""),
+                "recipe_id": meta.get("recipe_id", ""),
+                "section": meta.get("section", ""),
+                "recipe_title": meta.get("recipe_title", meta.get("recipe_id", "")),
+                "correct": None,
+                "has_answer": None,
+            })
+        return {
+            "answer": None,
+            "generated": False,
+            "refused": False,
+            "refusal_reason": None,
+            "citations": [],
+            "retrieved_chunks": retrieved,
+            "spans": recorder.spans,
+            "total_ms": recorder.total_ms(),
+            "total_cost_usd": recorder.total_cost_usd(),
+        }
+
+    _need_groq()
+    try:
+        result, trace = answer_and_trace(
+            req.question,
+            strategy=req.strategy,
+            mode=req.mode,
+            k=req.k,
+            rerank=req.rerank,
+            tag=req.dietary_tag,
+            route=req.routing,
+            question_meta={"source": "api/v1/ask"},
+        )
+    except Exception as exc:
+        raise HTTPException(500, f"RAG execution failed: {exc}") from exc
+
+    chunk_sections = {
+        c.get("chunk_id", ""): c.get("section", "")
+        for c in trace.get("retrieved_chunks", [])
+    }
+    citations = [
+        {
+            "chunk_id": c.get("chunk_id", ""),
+            "recipe_id": c.get("recipe_id", ""),
+            "section": c.get("section") or chunk_sections.get(c.get("chunk_id", ""), ""),
+        }
+        for c in trace.get("citations", [])
+    ]
+    retrieved_chunks = [
+        {
+            "rank": c.get("rank", 1),
+            "initial_rank": c.get("retrieve_rank", c.get("rank", 1)),
+            "score": float(c.get("score", 0.0)),
+            "text": c.get("text", ""),
+            "chunk_id": c.get("chunk_id", ""),
+            "recipe_id": c.get("recipe_id", ""),
+            "section": c.get("section", ""),
+            "recipe_title": c.get("recipe_title", c.get("recipe_id", "")),
+        }
+        for c in trace.get("retrieved_chunks", [])
+    ]
+
+    refused = bool(result.get("refused"))
+    refusal_reason = (
+        (result.get("answer") or result.get("refused_by"))
+        if refused
+        else result.get("error")
+    )
+
+    return {
+        "answer": result.get("answer"),
+        "generated": True,
+        "refused": refused,
+        "refused_by": result.get("refused_by"),
+        "refusal_reason": refusal_reason,
+        "error": result.get("error"),
+        "citations": citations,
+        "retrieved_chunks": retrieved_chunks,
+        "trace_id": trace.get("trace_id"),
+        "model": trace.get("model"),
+        "route": trace.get("route"),
+        "spans": trace.get("spans"),
+        "total_ms": trace.get("total_ms"),
+        "total_cost_usd": trace.get("total_cost_usd"),
+    }
+
+
+def _ingest_uploaded_bytes(filename: str, content: bytes) -> Dict[str, Any]:
+    import config
+    from chunking import chunk_basic, chunk_structured
+    from loader import SUPPORTED_EXTENSIONS, load_recipe
+    from store import get_collection, reset_collection, upsert_chunks
+
+    config.RECIPE_DIR.mkdir(parents=True, exist_ok=True)
+    safe_name = Path(filename or "upload.md").name
+    if Path(safe_name).suffix.lower() not in SUPPORTED_EXTENSIONS:
+        return {
+            "name": safe_name,
+            "status": "failed",
+            "error": f"Unsupported file type: {Path(safe_name).suffix}",
+            "chunksIndexed": 0,
+        }
+
+    save_path = config.RECIPE_DIR / safe_name
+    save_path.write_bytes(content)
+
+    try:
+        recipe = load_recipe(save_path)
+        basic_chunks = chunk_basic(recipe)
+        struct_chunks = chunk_structured(recipe)
+
+        for coll_name, chunks in [
+            (config.COLLECTION_BASIC, basic_chunks),
+            (config.COLLECTION_STRUCTURED, struct_chunks),
+        ]:
+            try:
+                coll = get_collection(coll_name)
+            except Exception:
+                coll = reset_collection(coll_name)
+            upsert_chunks(coll, chunks)
+
+        return {
+            "name": safe_name,
+            "status": "ingested",
+            "chunksIndexed": len(struct_chunks),
+        }
+    except Exception as exc:
+        return {
+            "name": safe_name,
+            "status": "failed",
+            "error": str(exc),
+            "chunksIndexed": 0,
+        }
+
+
+@app.post("/api/v1/documents")
+async def upload_documents(files: List[UploadFile] = File(...)) -> Dict[str, Any]:
+    file_statuses = []
+    total_indexed = 0
+
+    for file in files:
+        content = await file.read()
+        status = _ingest_uploaded_bytes(file.filename or "upload.md", content)
+        if status["status"] == "ingested":
+            total_indexed += status["chunksIndexed"]
+        file_statuses.append(status)
+
+    return {
+        "files": file_statuses,
+        "totalChunksIndexed": total_indexed,
+    }
+
+
+class InspectionRequest(BaseModel):
+    strategy: Literal["basic", "structured"] = "structured"
+    mode: Literal["semantic", "bm25", "hybrid"] = "hybrid"
+    k: int = Field(5, ge=1, le=20)
+    rerank: bool = True
+
+
+@app.post("/api/v1/inspection")
+def run_inspection(req: InspectionRequest) -> Dict[str, Any]:
+    from eval.questions import QUESTIONS
+    from evaluate import evaluate_hits
+    from retrieve import search
+
+    success_count = 0
+    retrieval_failure_count = 0
+    generation_failure_count = 0
+    questions_out = []
+
+    for q in QUESTIONS:
+        hits = search(
+            q["question"],
+            strategy=req.strategy,
+            k=req.k,
+            mode=req.mode,
+            rerank=req.rerank,
+        )
+        scored = evaluate_hits(hits, q)
+        first_hit = scored.get("first_hit_rank")
+        first_answer = scored.get("first_answer_rank")
+
+        if first_answer is not None:
+            label = "success"
+            reason = f"Gold chunk found at rank {first_answer} carrying answer marker."
+            success_count += 1
+        elif first_hit is None:
+            label = "retrieval_failure"
+            gold_id = q["gold_recipes"][0] if q.get("gold_recipes") else "N/A"
+            reason = f"Gold recipe ({gold_id}) / section not found in top {req.k}."
+            retrieval_failure_count += 1
+        else:
+            label = "generation_failure"
+            reason = f"Gold section retrieved at rank {first_hit}, but exact answer text was sliced off."
+            generation_failure_count += 1
+
+        retrieved_formatted = [
+            {
+                "rank": h.get("rank"),
+                "initialRank": h.get("retrieve_rank"),
+                "chunkId": h.get("chunk_id"),
+                "score": round(float(h.get("score", 0.0)), 4),
+                "text": h.get("snippet", ""),
+                "recipeTitle": h.get("recipe_id", ""),
+                "section": h.get("section", ""),
+                "correct": h.get("correct", False),
+                "hasAnswer": h.get("has_answer", False),
+            }
+            for h in scored.get("results", [])
+        ]
+
+        questions_out.append({
+            "qid": q.get("qid", ""),
+            "question": q.get("question", ""),
+            "label": label,
+            "reason": reason,
+            "gold": q["gold_recipes"][0] if q.get("gold_recipes") else "",
+            "expected_answer": q.get("answer", ""),
+            "first_hit_rank": first_hit,
+            "answer_text_in_topk": first_answer is not None,
+            "retrievedChunks": retrieved_formatted,
+        })
+
+    return {
+        "counts": {
+            "success": success_count,
+            "retrieval_failure": retrieval_failure_count,
+            "generation_failure": generation_failure_count,
+        },
+        "questions": questions_out,
+    }
+
+
+@app.get("/api/v1/recipes")
+def get_recipes() -> Dict[str, Any]:
+    from config import RECIPE_DIR
+    from loader import load_corpus_from_sources
+
+    recipes = load_corpus_from_sources([RECIPE_DIR])
+    icons = {'R001': '🍲', 'R002': '🥘', 'R003': '🍕', 'R004': '🍛', 'R005': '🥦', 'R006': '🍳'}
+    origins = {'R001': 'India', 'R002': 'India', 'R003': 'Italy', 'R004': 'Thailand', 'R005': 'Thailand', 'R006': 'Middle East'}
+    out = []
+    for r in recipes:
+        sec_map = {s.name: s.text for s in r.sections}
+        overview = sec_map.get('Overview', '')
+        ingredients = sec_map.get('Ingredients', '')
+        method = sec_map.get('Method', '')
+        notes = sec_map.get('Notes', '')
+        nutrition = sec_map.get('Nutrition', '')
+
+        ing_items = []
+        for line in ingredients.splitlines():
+            if line.strip().startswith('|') and not line.strip().startswith('| ---') and 'Ingredient' not in line:
+                parts = [p.strip() for p in line.split('|')[1:-1]]
+                if len(parts) >= 3:
+                    ing_items.append(f"{parts[0]} ({parts[1]} {parts[2]})" + (f" - {parts[3]}" if len(parts) > 3 and parts[3] else ""))
+
+        out.append({
+            'id': r.recipe_id,
+            'icon': icons.get(r.recipe_id, '🍲'),
+            'title': r.title,
+            'cuisine': r.cuisine,
+            'country': origins.get(r.recipe_id, 'Custom' if r.recipe_id not in origins else 'International'),
+            'origin': origins.get(r.recipe_id, 'Uploaded' if r.recipe_id not in origins else 'International'),
+            'servings': r.servings,
+            'source_file': r.source_file,
+            'dietary': [t.strip().replace('-', ' ').title() for t in r.dietary_tags],
+            'overview': overview.split('\n\n')[0] if overview else '',
+            'ingredients': ing_items if ing_items else ([ingredients] if ingredients else []),
+            'instructions': method,
+            'notes': notes,
+            'nutrition': nutrition,
+        })
+    return {"recipes": out, "count": len(out)}
+
+
+# ------------------------------------------------------------------ Built Frontend Static Mount
+
+dist_dir = ROOT.parent / "recipe-rag-react" / "dist"
+if not dist_dir.exists():
+    dist_dir = ROOT.parent / "RAG-Recipes-FE" / "dist"
+
+if dist_dir.exists():
+    from fastapi.staticfiles import StaticFiles
+    app.mount("/", StaticFiles(directory=str(dist_dir), html=True), name="frontend")
+
