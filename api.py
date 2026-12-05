@@ -577,11 +577,14 @@ def get_recipes() -> Dict[str, Any]:
 
 # ------------------------------------------------------------------ Built Frontend Static Mount
 
-dist_dir = ROOT.parent / "recipe-rag-react" / "dist"
-if not dist_dir.exists():
-    dist_dir = ROOT.parent / "RAG-Recipes-FE" / "dist"
+dist_candidates = [
+    ROOT / "frontend" / "dist",
+    ROOT.parent / "recipe-rag-react" / "dist",
+    ROOT.parent / "RAG-Recipes-FE" / "dist",
+]
+dist_dir = next((p for p in dist_candidates if p.exists()), None)
 
-if dist_dir.exists():
+if dist_dir is not None:
     from fastapi.staticfiles import StaticFiles
     app.mount("/", StaticFiles(directory=str(dist_dir), html=True), name="frontend")
 

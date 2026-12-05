@@ -18,8 +18,10 @@ __pycache__/
 .ruff_cache/
 .coverage
 htmlcov/
-dist/
+/dist/
+!frontend/dist/
 build/
+node_modules/
 
 # Vector index (rebuilt by scripts/ingest.py)
 .chroma/
